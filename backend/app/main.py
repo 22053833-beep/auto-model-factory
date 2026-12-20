@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import threading
 import time
@@ -35,6 +36,8 @@ from sqlalchemy.orm import Session
 from .database import SessionLocal, engine
 from .models import Base, Dataset, Experiment, ModelRun
 
+HOLDOUT_OPTIONS = {"random_state": 42, "shuffle": True, "stratify": None}
+
 os.makedirs("data", exist_ok=True)
 os.makedirs("artifacts", exist_ok=True)
 os.makedirs("uploads", exist_ok=True)
@@ -65,6 +68,29 @@ def serialize_row(row):
         if isinstance(item, datetime):
             value[key] = item.isoformat()
     return value
+
+
+def estimate_experiment_split(experiment: Experiment, dataset: Dataset | None) -> dict[str, int] | None:
+    if dataset is None or not 0 < experiment.test_size < 1:
+        return None
+    try:
+        profile = json.loads(dataset.profile_json)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(profile, list):
+        return None
+
+    for column in profile:
+        if not isinstance(column, dict) or column.get("name") != experiment.target_column:
+            continue
+        missing = column.get("missing")
+        if type(missing) is not int or not 0 <= missing <= dataset.rows:
+            return None
+        labeled = dataset.rows - missing
+        # train_test_split rounds fractional test sizes up after unlabeled rows are dropped.
+        holdout_rows = math.ceil(labeled * experiment.test_size)
+        return {"labeled_rows": labeled, "training_rows": labeled - holdout_rows, "holdout_rows": holdout_rows}
+    return None
 
 
 @app.get("/api/health")
@@ -189,7 +215,11 @@ def list_experiments():
 
 
 @app.get("/api/experiments/{experiment_id}")
-def get_experiment(experiment_id: int):
+def get_experiment(experiment_id: int, include_split: bool = False):
+    """Pass include_split=true for split size estimates and the current trainer's split policy.
+
+    The policy is not a historical record of how an older artifact was fitted.
+    """
     with SessionLocal() as db:
         experiment = db.get(Experiment, experiment_id)
         if not experiment:
@@ -201,6 +231,14 @@ def get_experiment(experiment_id: int):
         ).all()
         item = serialize_row(experiment)
         item["runs"] = [serialize_row(run) for run in runs]
+        if include_split:
+            item["split_estimate"] = estimate_experiment_split(experiment, db.get(Dataset, experiment.dataset_id))
+            item["current_split_policy"] = {
+                "method": "single_holdout",
+                "random_state": HOLDOUT_OPTIONS["random_state"],
+                "shuffle": HOLDOUT_OPTIONS["shuffle"],
+                "stratified": HOLDOUT_OPTIONS["stratify"] is not None,
+            }
         return item
 
 
@@ -248,7 +286,7 @@ def train_experiment(experiment_id: int):
 
         preprocessor = ColumnTransformer(transformers)
         X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=experiment.test_size, random_state=42
+            X, y, test_size=experiment.test_size, **HOLDOUT_OPTIONS
         )
 
         if experiment.task_type == "classification":
