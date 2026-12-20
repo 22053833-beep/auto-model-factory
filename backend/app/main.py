@@ -67,6 +67,21 @@ def serialize_row(row):
     return value
 
 
+def saved_dataset_profile(dataset: Dataset) -> list[dict]:
+    message = "The saved dataset profile is invalid. Upload the dataset again."
+    try:
+        profile = json.loads(dataset.profile_json)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(409, message) from exc
+
+    if not isinstance(profile, list) or not profile or any(
+        not isinstance(column, dict) or not isinstance(column.get("name"), str)
+        for column in profile
+    ):
+        raise HTTPException(409, message)
+    return profile
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "Auto Model Factory"}
@@ -135,7 +150,7 @@ def get_dataset(dataset_id: int):
         if not dataset:
             raise HTTPException(404, "Dataset not found.")
         result = serialize_row(dataset)
-        result["profile"] = json.loads(dataset.profile_json)
+        result["profile"] = saved_dataset_profile(dataset)
         return result
 
 
@@ -151,6 +166,20 @@ def create_experiment(request: ExperimentRequest):
         if not dataset:
             raise HTTPException(404, "Dataset not found.")
 
+        if not any(column["name"] == request.target_column for column in saved_dataset_profile(dataset)):
+            raise HTTPException(400, f"Target column '{request.target_column}' does not exist.")
+
+        dataset_filename = dataset.filename
+
+    try:
+        csv_columns = pd.read_csv(dataset_filename, nrows=0).columns
+    except (OSError, UnicodeError, pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+        raise HTTPException(409, "The saved CSV is missing or unreadable. Upload the dataset again.") from exc
+
+    if request.target_column not in csv_columns:
+        raise HTTPException(409, "The saved CSV no longer contains the selected target. Upload the dataset again.")
+
+    with SessionLocal() as db:
         metric = "f1_macro" if request.task_type == "classification" else "r2"
         experiment = Experiment(
             name=request.name.strip() or f"Experiment {datetime.utcnow():%H:%M}",
