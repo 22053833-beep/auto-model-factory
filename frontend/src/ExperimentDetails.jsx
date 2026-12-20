@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { baselineComparisonLabels } from "./baseline-comparisons";
 import "./experiment-details.css";
 import { runMetricsCsv } from "./run-metrics-csv";
 
@@ -50,6 +51,9 @@ export default function ExperimentDetails({ id, onClose, onUseSettings, getDatas
   const runs = experiment?.runs ?? [];
   const displayedRuns = sortBy === "time" ? [...runs].sort(byShortestTime) : runs;
 
+  const comparisons = baselineComparisonLabels(experiment);
+  const scoreLeaders = sortBy === "time" ? highestScoreRuns(experiment) : null;
+
   return (
     <dialog ref={dialog} className="run-details" aria-labelledby="run-title" onClose={onClose}>
       <header className="modal-head">
@@ -86,10 +90,17 @@ export default function ExperimentDetails({ id, onClose, onUseSettings, getDatas
                 <option value="time">Shortest run time</option>
               </select>
             </label>
+            {scoreLeaders?.size > 0 && <p>Highest-score labels use the unrounded scores.</p>}
             <ol>{displayedRuns.map((run) => (
               <li key={run.id}>
                 <strong>{run.model_name}</strong>
-                <span>{run.metric_name}: {Number.isFinite(run.metric_value) ? run.metric_value.toFixed(4) : "Unavailable"}</span>
+                {scoreLeaders?.has(run) && (
+                  <span><strong>{scoreLeaders.size > 1 ? "Tied highest recorded score" : "Highest recorded score"}</strong></span>
+                )}
+                <span>
+                  {run.metric_name}: {Number.isFinite(run.metric_value) ? run.metric_value.toFixed(4) : "Unavailable"}
+                  {comparisons.has(run) && ` · ${comparisons.get(run)}`}
+                </span>
                 <span>Run time: {runTime(run) === null ? "Unavailable" : `${runTime(run).toFixed(3)} s`}</span>
                 {run.artifact_path && Number.isSafeInteger(run.id) && run.id > 0
                   ? <a href={`/api/runs/${run.id}/download`} download aria-label={`Download ${run.model_name}`}>Download model</a>
@@ -101,4 +112,22 @@ export default function ExperimentDetails({ id, onClose, onUseSettings, getDatas
       </>}
     </dialog>
   );
+}
+
+
+function highestScoreRuns(experiment) {
+  const leaders = new Set();
+  if (experiment?.status !== "completed") return leaders;
+  const metric = { classification: "F1 macro", regression: "R2" }[experiment.task_type];
+  if (!metric) return leaders;
+
+  const scoredRuns = experiment.runs.filter((run) =>
+    run.experiment_id === experiment.id && run.metric_name === metric && Number.isFinite(run.metric_value));
+  if (scoredRuns.length < 2) return leaders;
+
+  const highest = scoredRuns.reduce((best, run) => Math.max(best, run.metric_value), -Infinity);
+  for (const run of scoredRuns) {
+    if (run.metric_value === highest) leaders.add(run);
+  }
+  return leaders;
 }
