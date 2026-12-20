@@ -92,6 +92,29 @@ def serialize_row(row):
     return value
 
 
+def estimate_experiment_split(experiment: Experiment, dataset: Dataset | None) -> dict[str, int] | None:
+    if dataset is None or not 0 < experiment.test_size < 1:
+        return None
+    try:
+        profile = json.loads(dataset.profile_json)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(profile, list):
+        return None
+
+    for column in profile:
+        if not isinstance(column, dict) or column.get("name") != experiment.target_column:
+            continue
+        missing = column.get("missing")
+        if type(missing) is not int or not 0 <= missing <= dataset.rows:
+            return None
+        labeled = dataset.rows - missing
+        # train_test_split rounds fractional test sizes up after unlabeled rows are dropped.
+        holdout_rows = math.ceil(labeled * experiment.test_size)
+        return {"labeled_rows": labeled, "training_rows": labeled - holdout_rows, "holdout_rows": holdout_rows}
+    return None
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "Auto Model Factory"}
@@ -244,7 +267,8 @@ def list_experiments():
 
 
 @app.get("/api/experiments/{experiment_id}")
-def get_experiment(experiment_id: int):
+def get_experiment(experiment_id: int, include_split: bool = False, include_dataset: bool = False):
+    """Opt in to split estimates or a summary of the currently saved dataset."""
     with SessionLocal() as db:
         experiment = db.get(Experiment, experiment_id)
         if not experiment:
@@ -256,6 +280,15 @@ def get_experiment(experiment_id: int):
         ).all()
         item = serialize_row(experiment)
         item["runs"] = [serialize_row(run) for run in runs]
+        dataset = db.get(Dataset, experiment.dataset_id) if include_split or include_dataset else None
+        if include_split:
+            item["split_estimate"] = estimate_experiment_split(experiment, dataset)
+        if include_dataset:
+            item["dataset"] = (
+                {"id": dataset.id, "name": dataset.name, "rows": dataset.rows, "columns": dataset.columns}
+                if dataset is not None
+                else None
+            )
         return item
 
 
