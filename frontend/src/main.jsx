@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -14,9 +14,11 @@ import {
   Upload,
   Zap,
 } from "lucide-react";
+import ExperimentDetails from "./ExperimentDetails";
 import "./styles.css";
 
 const api = "";
+const testSizes = [0.2, 0.25, 0.3];
 
 function App() {
   const [dashboard, setDashboard] = useState({
@@ -26,8 +28,11 @@ function App() {
     completedExperiments: 0,
   });
   const [selected, setSelected] = useState(null);
+  const resultsOpener = React.useRef(null);
+  const experimentsHeading = React.useRef(null);
   const [tab, setTab] = useState("overview");
   const [modal, setModal] = useState(null);
+  const [experimentPreset, setExperimentPreset] = useState(null);
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -48,17 +53,41 @@ function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const activeExperiment = useMemo(
-    () => dashboard.experiments.find((item) => item.id === selected) || dashboard.experiments[0],
-    [dashboard.experiments, selected]
-  );
-
-  async function openExperiment(id) {
+  function openExperiment(id, opener) {
+    resultsOpener.current = opener;
     setSelected(id);
-    setTab("overview");
-    const response = await fetch(`${api}/api/experiments/${id}`);
-    if (response.ok) await response.json();
   }
+
+  function closeExperimentResults() {
+    const opener = resultsOpener.current;
+    resultsOpener.current = null;
+    setSelected(null);
+    // Native dialog close restores focus when the invoking row is still connected.
+    if (opener?.isConnected === false) experimentsHeading.current?.focus();
+  }
+
+  function openExperimentForm(preset = null) {
+    setExperimentPreset(preset);
+    setModal("experiment");
+  }
+
+  function reuseExperimentSettings(experiment) {
+    resultsOpener.current = null;
+    const datasetAvailable = dashboard.datasets.some(({ id }) => id === experiment.dataset_id);
+    openExperimentForm({
+      datasetId: datasetAvailable ? experiment.dataset_id : "",
+      targetColumn: datasetAvailable ? experiment.target_column : "",
+      taskType: experiment.task_type,
+      testSize: experiment.test_size,
+      datasetAvailable,
+    });
+    setSelected(null);
+  }
+
+  const selectedTestSize = experimentPreset?.testSize;
+  const testSizeOptions = Number.isFinite(selectedTestSize) && !testSizes.includes(selectedTestSize)
+    ? [...testSizes, selectedTestSize].sort((first, second) => first - second)
+    : testSizes;
 
   async function uploadDataset(event) {
     event.preventEvent?.();
@@ -106,6 +135,11 @@ function App() {
     setToast("Training started");
   }
 
+  const modelsOnly = tab === "models";
+  const visibleExperiments = modelsOnly
+    ? dashboard.experiments.filter(({ status }) => status === "completed")
+    : dashboard.experiments.slice(0, 5);
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -115,10 +149,10 @@ function App() {
         </div>
 
         <nav>
-          <button className="nav-item active"><Boxes size={18} /><span>Workspace</span></button>
+          <button className={`nav-item${modelsOnly ? "" : " active"}`} aria-label="Workspace" onClick={() => setTab("overview")}><Boxes size={18} aria-hidden="true" /><span>Workspace</span></button>
           <button className="nav-item" onClick={() => setModal("dataset")}><Database size={18} /><span>Datasets</span><b>{dashboard.datasets.length}</b></button>
           <button className="nav-item" onClick={() => setTab("runs")}><Activity size={18} /><span>Experiments</span></button>
-          <button className="nav-item"><Layers3 size={18} /><span>Models</span></button>
+          <button className={`nav-item${modelsOnly ? " active" : ""}`} aria-label="Models" aria-controls="experiment-panel" aria-current={modelsOnly ? "page" : undefined} onClick={() => setTab("models")}><Layers3 size={18} aria-hidden="true" /><span>Models</span></button>
         </nav>
 
         <div className="sidebar-bottom">
@@ -137,12 +171,12 @@ function App() {
       <main>
         <header className="topbar">
           <div>
-            <div className="breadcrumb">Workspace <span>/</span> Overview</div>
+            <div className="breadcrumb">Workspace <span>/</span> {modelsOnly ? "Models" : "Overview"}</div>
             <h1>Good morning</h1>
           </div>
           <div className="header-actions">
             <button className="icon-button" aria-label="Search"><Search size={18} /></button>
-            <button className="primary" onClick={() => setModal("experiment")}><Plus size={17} /> New experiment</button>
+            <button className="primary" onClick={() => openExperimentForm()}><Plus size={17} /> New experiment</button>
           </div>
         </header>
 
@@ -154,14 +188,14 @@ function App() {
             <StatCard label="Completed" value={dashboard.completedExperiments} icon={<Zap />} tone="amber" />
           </section>
 
-          <section className="panel hero-panel">
+          {!modelsOnly && <section className="panel hero-panel">
             <div className="hero-copy">
               <div className="eyebrow"><span /> AUTO MODEL FACTORY</div>
               <h2>Turn data into <em>production-ready</em> models.</h2>
               <p>Configure an experiment, train a benchmark suite, and export the best performing model.</p>
               <div className="hero-actions">
                 <button className="primary" onClick={() => setModal("dataset")}><Upload size={17} /> Upload dataset</button>
-                <button className="secondary" onClick={() => setModal("experiment")}>Launch experiment <ArrowUpRight size={16} /></button>
+                <button className="secondary" onClick={() => openExperimentForm()}>Launch experiment <ArrowUpRight size={16} /></button>
               </div>
             </div>
             <div className="visual">
@@ -178,15 +212,22 @@ function App() {
                 ))}
               </div>
             </div>
-          </section>
+          </section>}
 
           <section className="lower-grid">
-            <div className="panel experiments-panel">
+            <div id="experiment-panel" className="panel experiments-panel">
               <div className="panel-head">
-                <div><h3>Recent experiments</h3><p>Latest training runs</p></div>
-                <button className="text-button" onClick={() => setTab("runs")}>View all <ArrowUpRight size={14} /></button>
+                <div>
+                  <h3 ref={experimentsHeading} tabIndex={-1}>{modelsOnly ? "Models from completed experiments" : "Recent experiments"}</h3>
+                  <p>{modelsOnly ? "Open a result to see fitted models and available downloads." : "Latest training runs"}</p>
+                </div>
+                {modelsOnly ? (
+                  <button type="button" className="text-button" onClick={() => setTab("overview")}>Back to experiments</button>
+                ) : (
+                  <button className="text-button" onClick={() => setTab("runs")}>View all <ArrowUpRight size={14} /></button>
+                )}
               </div>
-              <ExperimentTable experiments={dashboard.experiments} onSelect={openExperiment} />
+              <ExperimentTable experiments={visibleExperiments} onSelect={openExperiment} modelsOnly={modelsOnly} />
             </div>
 
             <div className="panel dataset-panel">
@@ -215,18 +256,32 @@ function App() {
         <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setModal(null)}>
           <form className="modal" onSubmit={launchExperiment}>
             <div className="modal-head"><div><span>NEW TRAINING RUN</span><h2>Create experiment</h2></div><button type="button" onClick={() => setModal(null)}>×</button></div>
-            <label>Experiment name<input name="name" placeholder="Churn benchmark" required /></label>
-            <label>Dataset<select name="dataset_id" required><option value="">Select dataset</option>{dashboard.datasets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-            <label>Target column<input name="target_column" placeholder="Exact CSV column name" required /></label>
+            {experimentPreset && <p>{experimentPreset.datasetAvailable
+              ? "Review the copied settings before starting a new run."
+              : "The original dataset is unavailable. Choose a dataset and target column before starting."}</p>}
+            <label>Experiment name<input name="name" placeholder="Churn benchmark" autoFocus={Boolean(experimentPreset)} required /></label>
+            <label>Dataset<select name="dataset_id" defaultValue={experimentPreset?.datasetId ?? ""} required><option value="">Select dataset</option>{dashboard.datasets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label>Target column<input name="target_column" placeholder="Exact CSV column name" defaultValue={experimentPreset?.targetColumn ?? ""} required /></label>
             <div className="field-row">
-              <label>Task<select name="task_type"><option value="classification">Classification</option><option value="regression">Regression</option></select></label>
-              <label>Test size<select name="test_size"><option value="0.2">20%</option><option value="0.25">25%</option><option value="0.3">30%</option></select></label>
+              <label>Task<select name="task_type" defaultValue={experimentPreset?.taskType ?? "classification"}><option value="classification">Classification</option><option value="regression">Regression</option></select></label>
+              <label>Test size<select name="test_size" defaultValue={selectedTestSize ?? 0.2}>{testSizeOptions.map((value) => (
+                <option key={value} value={value}>{value.toLocaleString(undefined, { style: "percent", maximumFractionDigits: 4 })}</option>
+              ))}</select></label>
             </div>
             <button className="primary wide" disabled={busy || !dashboard.datasets.length}>{busy ? "Starting..." : "Start training"}</button>
           </form>
         </div>
       )}
 
+      {selected !== null && (
+        <ExperimentDetails
+          key={selected}
+          id={selected}
+          onClose={closeExperimentResults}
+          onUseSettings={reuseExperimentSettings}
+          getDatasetName={(datasetId) => dashboard.datasets.find(({ id }) => id === datasetId)?.name}
+        />
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
@@ -241,15 +296,21 @@ function StatCard({ label, value, icon, tone }) {
   );
 }
 
-function ExperimentTable({ experiments, onSelect }) {
+function ExperimentTable({ experiments, onSelect, modelsOnly }) {
   if (!experiments.length) {
-    return <div className="empty-state"><Activity size={24} /><strong>No experiments yet</strong><span>Launch your first training run.</span></div>;
+    return (
+      <div className="empty-state">
+        <Activity size={24} />
+        <strong>{modelsOnly ? "No completed experiments yet" : "No experiments yet"}</strong>
+        <span>{modelsOnly ? "Finish a training run to see its fitted models here." : "Launch your first training run."}</span>
+      </div>
+    );
   }
   return (
     <div className="experiment-table">
       <div className="table-head"><span>Experiment</span><span>Status</span><span>Progress</span><span /></div>
-      {experiments.slice(0, 5).map((experiment) => (
-        <button className="table-row" key={experiment.id} onClick={() => onSelect(experiment.id)}>
+      {experiments.map((experiment) => (
+        <button className="table-row" key={experiment.id} onClick={(event) => onSelect(experiment.id, event.currentTarget)}>
           <div className="experiment-name"><div className="experiment-icon"><Zap size={15} /></div><div><strong>{experiment.name}</strong><small>{experiment.task_type}</small></div></div>
           <StatusBadge status={experiment.status} />
           <div className="progress"><div><i style={{ width: `${experiment.progress}%` }} /></div><span>{experiment.progress}%</span></div>
