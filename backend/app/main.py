@@ -4,10 +4,11 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 import joblib
 import pandas as pd
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -172,20 +173,34 @@ def create_experiment(request: ExperimentRequest):
 
 
 @app.get("/api/experiments")
-def list_experiments():
+def list_experiments(
+    limit: Annotated[
+        int | None,
+        Query(ge=1, le=100, description="Maximum number of recent experiments to return. Omit for all."),
+    ] = None,
+):
     with SessionLocal() as db:
-        experiments = db.scalars(select(Experiment).order_by(Experiment.created_at.desc())).all()
-        output = []
-        for experiment in experiments:
-            runs = db.scalars(
-                select(ModelRun)
-                .where(ModelRun.experiment_id == experiment.id)
-                .order_by(ModelRun.metric_value.desc())
-            ).all()
-            item = serialize_row(experiment)
-            item["runs"] = [serialize_row(run) for run in runs]
-            output.append(item)
-        return output
+        experiment_query = select(Experiment).order_by(Experiment.created_at.desc(), Experiment.id)
+        if limit is not None:
+            experiment_query = experiment_query.limit(limit)
+        experiments = db.scalars(experiment_query).all()
+        if not experiments:
+            return []
+
+        experiment_ids = select(Experiment.id) if limit is None else [item.id for item in experiments]
+        run_query = (
+            select(ModelRun)
+            .where(ModelRun.experiment_id.in_(experiment_ids))
+            .order_by(ModelRun.experiment_id, ModelRun.metric_value.desc(), ModelRun.id)
+        )
+        runs_by_experiment = {}
+        for run in db.scalars(run_query):
+            runs_by_experiment.setdefault(run.experiment_id, []).append(serialize_row(run))
+
+        return [
+            {**serialize_row(experiment), "runs": runs_by_experiment.get(experiment.id, [])}
+            for experiment in experiments
+        ]
 
 
 @app.get("/api/experiments/{experiment_id}")
