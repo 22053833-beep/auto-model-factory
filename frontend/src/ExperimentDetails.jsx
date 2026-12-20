@@ -28,18 +28,29 @@ export default function ExperimentDetails({ id, onClose, onUseSettings, getDatas
   useEffect(() => {
     const controller = new AbortController();
     let timer;
+    let retryAvailable = false;
     async function load() {
+      let transientFailure = true; // fetch itself can reject before an HTTP status is available.
       try {
-        const response = await fetch(`/api/experiments/${id}`, { signal: controller.signal });
+        const response = await fetch(`/api/experiments/${id}?include_split=true`, { signal: controller.signal });
+        transientFailure = response.status >= 500 && response.status < 600;
         if (!response.ok) throw new Error();
         const data = await response.json();
         if (data.id !== id || !Array.isArray(data.runs)) throw new Error();
         if (controller.signal.aborted) return;
         setExperiment(data);
         setError("");
-        if (isTraining(data.status)) timer = setTimeout(load, 3000);
+        retryAvailable = isTraining(data.status);
+        if (retryAvailable) timer = setTimeout(load, 3000);
       } catch {
-        if (!controller.signal.aborted) setError("Could not load the latest results.");
+        if (controller.signal.aborted) return;
+        if (transientFailure && retryAvailable) {
+          // One retry protects the last good active view without continuing after persistent failures.
+          retryAvailable = false;
+          timer = setTimeout(load, 3000);
+        } else {
+          setError("Could not load the latest results.");
+        }
       }
     }
     load();
@@ -64,6 +75,7 @@ export default function ExperimentDetails({ id, onClose, onUseSettings, getDatas
       {error && (
         <div role="alert">{error} <button type="button" className="text-button" onClick={() => { setError(""); setAttempt(attempt + 1); }}>Retry</button></div>
       )}
+      <SplitEstimate estimate={experiment?.split_estimate} />
       {experiment && <>
         <p><strong>{experiment.status}</strong> · {experiment.task_type} · Target: {experiment.target_column}</p>
         <button type="button" className="secondary" onClick={() => {
@@ -100,5 +112,20 @@ export default function ExperimentDetails({ id, onClose, onUseSettings, getDatas
         ) : <p>{isTraining(experiment.status) ? "Waiting for the first model to finish." : "No fitted models were recorded."}</p>}
       </>}
     </dialog>
+  );
+}
+
+
+function SplitEstimate({ estimate }) {
+  if (!estimate) return null;
+  const { labeled_rows: labeled, training_rows: training, holdout_rows: holdout } = estimate;
+  if (![labeled, training, holdout].every((count) => Number.isSafeInteger(count) && count >= 0) ||
+      training + holdout !== labeled) return null;
+
+  return (
+    <p>
+      <strong>Estimated data split:</strong>{" "}
+      {labeled.toLocaleString()} labeled rows · {training.toLocaleString()} training · {holdout.toLocaleString()} holdout.
+    </p>
   );
 }
